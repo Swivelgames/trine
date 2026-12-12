@@ -76,6 +76,14 @@ cargo run --quiet --example hello -- mcp
 
 An RPC client can immediately send an `invoke` request with an ID, action path and input. An MCP client first completes initialization, then discovers and calls tools. Both hosts exchange one JSON message per line. Flush each request and keep reading stdout while work is active, including when you ignore progress. A full output pipe can stall the server. Direct logs to stderr and drain that pipe too if your launcher captures it. For complete request and response examples, see the [first-action tutorial][first-action].
 
+## Set a launch default for an action input
+
+Register a native directory option with `app.root_path_option("workspace", "workspace", "Workspace directory")`. The first name is the CLI option and the second is the input field. A direct CLI action can also expose its own `--workspace` through its bindings. In `demo --workspace parent scan --workspace child`, the action receives `child`.
+
+After parsing a host command with the application's Clap command, call `app.configure_server(&matches)` before starting RPC or MCP. With `demo --workspace parent mcp`, Trine resolves `parent` relative to the launch directory. Each call that omits the exposed `workspace` field uses that default. A call can supply its own workspace without changing any other call's default. Fields hidden by an MCP input projection stay hidden.
+
+Applications own workspace discovery and validation. A host started without the option leaves discovery to the action when the caller omits the field. `--json` configures CLI presentation and is rejected at server launch.
+
 ## Close a connection deliberately
 
 | Event | JSON-RPC | MCP |

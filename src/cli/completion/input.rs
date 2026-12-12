@@ -9,6 +9,7 @@ use std::{
 #[derive(Clone, Debug)]
 pub(crate) struct Field {
 	pub(crate) name: String,
+	pub(crate) root: bool,
 	pub(crate) group: Option<GroupField>,
 	pub(crate) repeated: bool,
 	pub(crate) assigned: Option<OsString>,

@@ -6,7 +6,7 @@ use crate::application::json::JsonProjection;
 use crate::application::{CliRegistration, CliViewContext, InvocationError, PreparedCli};
 use crate::{
 	Action, Cancellation,
-	cli::{Alias, Bindings, Cli, CliError, InputFields, Parsed},
+	cli::{Alias, Bindings, Cli, CliError, InputFields},
 	diagnostics::DiagnosticRenderer,
 	error::Failure,
 	view::{ErasedView, View},
@@ -75,11 +75,8 @@ where
 	let commands = cli.commands.clone();
 	let factory = Arc::new(factory);
 
-	let prepare = Arc::new(move |arguments| {
-		let input = match cli.parse(arguments)? {
-			Parsed::Display(text) => return Ok(Parsed::Display(text)),
-			Parsed::Input(input) => input,
-		};
+	let prepare: Arc<crate::application::CliPrepare> = Arc::new(move |name, matches, defaults| {
+		let input = cli.parse_matches(name, matches, defaults)?;
 
 		let cli = cli.clone();
 		let factory = factory.clone();
@@ -115,12 +112,12 @@ where
 			))
 		};
 
-		Ok(Parsed::Input(PreparedCli {
+		Ok(PreparedCli {
 			prepare: Box::new(prepare_view),
 			json: false,
 			heading: None,
 			renderer: Default::default(),
-		}))
+		})
 	});
 
 	Ok(CliRegistration { commands, prepare })

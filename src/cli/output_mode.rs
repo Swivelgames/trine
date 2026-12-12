@@ -10,23 +10,3 @@ pub fn json_requested(arguments: &[OsString]) -> bool {
 		.take_while(|argument| *argument != "--")
 		.any(|argument| argument == "--json")
 }
-
-pub(crate) fn without_json(arguments: Vec<OsString>) -> Vec<OsString> {
-	let mut positional = false;
-	arguments
-		.into_iter()
-		.enumerate()
-		.filter_map(|(index, argument)| {
-			if index == 0 {
-				return Some(argument);
-			}
-			if argument == "--" {
-				positional = true;
-			}
-			if !positional && argument == "--json" {
-				return None;
-			}
-			Some(argument)
-		})
-		.collect()
-}

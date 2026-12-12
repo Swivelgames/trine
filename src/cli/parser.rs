@@ -22,11 +22,8 @@ struct Occurrence<'a> {
 
 pub(super) fn parse(
 	command: &Command,
-	bindings: &Bindings,
-	fields: &BTreeMap<String, Scalar>,
-	aliases: &[Alias],
 	arguments: Vec<OsString>,
-) -> Result<Parsed<InputFields>, CliError> {
+) -> Result<Parsed<clap::ArgMatches>, CliError> {
 	let matches = match command.clone().try_get_matches_from(arguments) {
 		Ok(matches) => matches,
 		Err(error)
@@ -40,11 +37,20 @@ pub(super) fn parse(
 		Err(error) => return Err(CliError(error.to_string())),
 	};
 
-	let (name, matches) = matches.subcommand().expect("Clap requires a subcommand");
+	Ok(Parsed::Input(matches))
+}
+
+pub(super) fn decode(
+	name: &str,
+	matches: &clap::ArgMatches,
+	bindings: &Bindings,
+	fields: &BTreeMap<String, Scalar>,
+	aliases: &[Alias],
+) -> Result<InputFields, CliError> {
 	let occurrences = collect_occurrences(matches, bindings, fields)?;
 	let mut input = assemble_fields(bindings, occurrences)?;
 	apply_alias(&mut input, aliases, name)?;
-	Ok(Parsed::Input(input))
+	Ok(input)
 }
 
 fn collect_occurrences<'a>(

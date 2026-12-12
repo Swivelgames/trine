@@ -95,15 +95,19 @@ fn prepare(command: Command, context: &Arc<Context>, groups: &mut Vec<String>) -
 
 fn default_path_completion(argument: Arg, context: &Arc<Context>) -> Arg {
 	if !context.slash_paths
-		|| argument.get_value_hint() != clap::ValueHint::AnyPath
 		|| argument.get::<Field>().is_none()
 		|| argument.get::<ArgValueCompleter>().is_some()
 	{
 		return argument;
 	}
 
+	let paths = match argument.get_value_hint() {
+		clap::ValueHint::AnyPath => PathCompleter::any(),
+		clap::ValueHint::DirPath => PathCompleter::dir(),
+		_ => return argument,
+	};
 	let context = context.clone();
-	let paths = PathCompleter::any().current_dir(&context.cwd);
+	let paths = paths.current_dir(&context.cwd);
 	argument.add(ArgValueCompleter::new(move |current: &std::ffi::OsStr| {
 		paths
 			.complete(current)

@@ -5,6 +5,7 @@ mod invocation_error;
 pub mod json;
 mod prepared;
 mod presentation;
+mod root_options;
 mod routing;
 
 pub use entry::{CliBinding, Entry};
@@ -20,7 +21,8 @@ use crate::{
 	cli::{CliError, Parsed},
 	structured::{Destination, LiveSink, ProgressSink},
 };
-use clap::Command;
+use clap::{ArgMatches, Command};
+use root_options::{RootOptions, RootPaths};
 use routing::CliRoutes;
 use serde_json::Value;
 use std::{collections::BTreeMap, ffi::OsString, sync::Arc};
@@ -36,7 +38,8 @@ pub enum Interface {
 	Mcp,
 }
 
-type CliPrepare = dyn Fn(Vec<OsString>) -> Result<Parsed<PreparedCli>, CliError> + Send + Sync;
+type CliPrepare =
+	dyn Fn(&str, &ArgMatches, RootPaths) -> Result<PreparedCli, CliError> + Send + Sync;
 
 struct CliRegistration {
 	commands: Vec<Command>,
@@ -78,6 +81,8 @@ struct ToolDescription {
 pub(crate) struct McpTool<'a> {
 	pub(crate) observation: bool,
 	binding: &'a StructuredPrepare,
+	schema: &'a Value,
+	defaults: &'a RootPaths,
 	renderer: &'a crate::diagnostics::DiagnosticRenderer,
 }
 
@@ -93,7 +98,7 @@ impl McpTool<'_> {
 			progress.map_or(Destination::Transcript, |sink| Destination::Progress(sink));
 		(self.binding.prepare)(
 			destination,
-			input,
+			root_options::apply(self.defaults, self.schema, input),
 			observe,
 			cancellation,
 			self.renderer.clone(),
@@ -143,6 +148,8 @@ pub struct Application {
 	entries: BTreeMap<Vec<String>, Registered>,
 	cli_routes: CliRoutes,
 	cli_heading: Option<Arc<str>>,
+	root_options: RootOptions,
+	server_defaults: RootPaths,
 }
 
 impl Application {
@@ -162,6 +169,8 @@ impl Application {
 			entries: BTreeMap::new(),
 			cli_routes: CliRoutes::default(),
 			cli_heading: None,
+			root_options: RootOptions::default(),
+			server_defaults: RootPaths::new(),
 		})
 	}
 
@@ -247,6 +256,8 @@ impl Application {
 		let entry = self.entries.get(path)?;
 		Some(McpTool {
 			binding: entry.mcp.as_deref()?,
+			schema: &entry.tool_info.as_ref().unwrap_or(&entry.info).input_schema,
+			defaults: &self.server_defaults,
 			observation: entry.mcp_observation,
 			renderer: &self.diagnostics.mcp,
 		})
@@ -275,7 +286,44 @@ impl Application {
 
 	/// Project the registered commands for help, host composition and completions.
 	pub fn cli_command(&self) -> Command {
-		self.cli_routes.command(&self.program, &self.version)
+		self.root_options
+			.command(self.cli_routes.command(&self.program, &self.version))
+	}
+
+	/// Register a root native path whose value defaults an action input field.
+	///
+	/// Place the root option before the action name. An explicit leaf field takes
+	/// precedence. Actions that do not expose the field reject the CLI option.
+	pub fn root_path_option(
+		&mut self,
+		long: &str,
+		field: &str,
+		help: &str,
+	) -> Result<(), RegistrationError> {
+		self.root_options.register_path(long, field, help)
+	}
+
+	/// Capture root options from the parsed host command before serving RPC or MCP.
+	///
+	/// Pass matches produced by this application's command. Relative paths are
+	/// anchored at launch. The resulting defaults apply to omitted input fields only.
+	pub fn configure_server(&mut self, matches: &ArgMatches) -> Result<(), CliError> {
+		if matches.get_flag(root_options::JSON_ID) {
+			let host = matches.subcommand_name().unwrap_or("a server");
+			return Err(CliError(format!("--json cannot be combined with {host}")));
+		}
+
+		let mut paths = self.root_options.read(matches)?;
+		for (field, path) in &mut paths {
+			let absolute = std::path::absolute(path.as_path()).map_err(|error| {
+				CliError(format!("--{}: {error}", self.root_options.long_name(field)))
+			})?;
+			*path = crate::NativePath::new(absolute).map_err(|error| {
+				CliError(format!("--{}: {error}", self.root_options.long_name(field)))
+			})?;
+		}
+		self.server_defaults = paths;
+		Ok(())
 	}
 
 	/// Parse native arguments including the executable name. Help and version requests return
@@ -289,6 +337,7 @@ impl Application {
 				&self.program,
 				&self.version,
 				arguments,
+				&self.root_options,
 				self.diagnostics.cli.clone(),
 			)
 			.map(|mut parsed| {
@@ -364,9 +413,14 @@ impl Application {
 		.as_ref()
 		.ok_or(InvocationError::Unavailable)?;
 
+		let info = if interface == Interface::Mcp {
+			entry.tool_info.as_ref().unwrap_or(&entry.info)
+		} else {
+			&entry.info
+		};
 		(prepare.prepare)(
 			Destination::Transcript,
-			input,
+			root_options::apply(&self.server_defaults, &info.input_schema, input),
 			observe,
 			cancellation,
 			self.diagnostics.get(interface).clone(),
@@ -381,15 +435,12 @@ impl Application {
 		cancellation: Cancellation,
 		sink: Arc<dyn LiveSink>,
 	) -> Result<PreparedStructured, InvocationError> {
-		let prepare = self
-			.entries
-			.get(path)
-			.and_then(|entry| entry.rpc.as_ref())
-			.ok_or(InvocationError::Unavailable)?;
+		let entry = self.entries.get(path).ok_or(InvocationError::Unavailable)?;
+		let prepare = entry.rpc.as_ref().ok_or(InvocationError::Unavailable)?;
 
 		(prepare.prepare)(
 			Destination::Live(sink),
-			input,
+			root_options::apply(&self.server_defaults, &entry.info.input_schema, input),
 			observe,
 			cancellation,
 			self.diagnostics.rpc.clone(),

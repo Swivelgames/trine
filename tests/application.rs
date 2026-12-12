@@ -404,3 +404,119 @@ fn application_preserves_host_native_paths_and_custom_assembly() {
 	assert_eq!(received.lock().unwrap()[0].path, expected);
 	assert!(received.lock().unwrap()[0].checkout);
 }
+
+#[test]
+fn root_path_reaches_a_nested_alias_and_explicit_leaf_input_wins() {
+	let received = Arc::new(Mutex::new(Vec::new()));
+	let output = received.clone();
+	let mut app = Application::new("demo", "1").unwrap();
+	app.root_path_option("workspace", "path", "Workspace directory")
+		.unwrap();
+	app.register(Entry::new(action(Arc::default())).namespace(["task"]).cli(
+		binding(),
+		move |_| {
+			Ok(CliView {
+				received: output.clone(),
+			})
+		},
+		|result| u8::from(result.is_err()),
+	))
+	.unwrap();
+
+	for arguments in [
+		vec!["demo", "--workspace", "root", "task", "checkout"],
+		vec![
+			"demo",
+			"--workspace",
+			"root",
+			"task",
+			"checkout",
+			"--path",
+			"leaf",
+		],
+	] {
+		let Parsed::Input(prepared) = app.parse_cli(arguments).unwrap() else {
+			panic!("expected a prepared action")
+		};
+		prepared
+			.run(CliViewContext::default(), Cancellation::new())
+			.unwrap();
+	}
+
+	assert_eq!(
+		received.lock().unwrap().as_slice(),
+		[
+			Input {
+				path: NativePath::new("root").unwrap(),
+				checkout: true
+			},
+			Input {
+				path: NativePath::new("leaf").unwrap(),
+				checkout: true
+			},
+		],
+	);
+}
+
+#[test]
+fn server_root_path_defaults_only_omitted_fields_exposed_on_each_transport() {
+	#[derive(Deserialize, JsonSchema)]
+	#[serde(deny_unknown_fields)]
+	struct ToolInput {}
+
+	let mut app = Application::new("demo", "1").unwrap();
+	app.root_path_option("workspace", "path", "Workspace directory")
+		.unwrap();
+	app.register(
+		Entry::new(action(Arc::default()))
+			.rpc(StructuredBinding::serde())
+			.mcp_with_input(
+				StructuredBinding::serde(),
+				"Use a fixed path",
+				|_: ToolInput| Input {
+					path: NativePath::new("tool").unwrap(),
+					checkout: false,
+				},
+			)
+			.unwrap(),
+	)
+	.unwrap();
+
+	let command = app.cli_command().subcommand(clap::Command::new("rpc"));
+	let invalid = command
+		.clone()
+		.try_get_matches_from(["demo", "--json", "rpc"])
+		.unwrap();
+	let error = app.configure_server(&invalid).unwrap_err();
+	assert_eq!(error.to_string(), "--json cannot be combined with rpc");
+
+	let launch = command
+		.try_get_matches_from(["demo", "--workspace", "parent", "rpc"])
+		.unwrap();
+	app.configure_server(&launch).unwrap();
+
+	let parent = NativePath::new(std::path::absolute("parent").unwrap()).unwrap();
+	for (input, expected) in [
+		(json!({"path":"child"}), json!("child")),
+		(json!({}), json!(parent)),
+	] {
+		let rpc = app
+			.invoke_rpc(&["create"], input, false, Cancellation::new())
+			.unwrap();
+		assert_eq!(
+			rpc.transcript.terminal,
+			Some(Payload::Success(json!({"path":expected,"checkout":false}))),
+		);
+	}
+	assert!(matches!(
+		app.invoke_rpc(&["create"], json!({"path":87}), false, Cancellation::new()),
+		Err(InvocationError::Input(_))
+	));
+	let mcp = app
+		.invoke_mcp(&["create"], json!({}), false, Cancellation::new())
+		.unwrap();
+	assert_eq!(
+		mcp.transcript.terminal,
+		Some(Payload::Success(json!({"path":"tool","checkout":false}))),
+	);
+}

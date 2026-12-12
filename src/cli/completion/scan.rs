@@ -8,8 +8,10 @@ use clap_lex::OsStrExt;
 use std::ffi::OsStr;
 
 pub(super) fn read(command: &Command, context: &Context) -> Input {
+	let root = command;
 	let mut command = command;
 	let mut input = enter(command);
+	let mut root_values = None;
 	let mut pending: Option<(&Arg, usize)> = None;
 	let mut escaped = false;
 	let mut positional_index = 1;
@@ -50,8 +52,24 @@ pub(super) fn read(command: &Command, context: &Context) -> Input {
 			&& index != context.index
 			&& let Some(next) = word.to_str().and_then(|name| command.find_subcommand(name))
 		{
+			if root_values.is_none() {
+				root_values = Some(
+					root.get_arguments()
+						.filter_map(|argument| argument.get::<Field>().filter(|field| field.root))
+						.filter_map(|field| {
+							input
+								.fields
+								.get(&field.name)
+								.cloned()
+								.map(|value| (field.name.clone(), value))
+						})
+						.collect::<Vec<_>>(),
+				);
+			}
+			let valid = input.valid;
 			command = next;
 			input = enter(command);
+			input.valid = valid;
 			positional_index = 1;
 			continue;
 		}
@@ -82,6 +100,14 @@ pub(super) fn read(command: &Command, context: &Context) -> Input {
 
 	if let Some((argument, index)) = pending {
 		record(&mut input, argument, index, Value::Incomplete);
+	}
+
+	if let Some(root_values) = root_values {
+		for (field, value) in root_values {
+			if input.options.values().any(|name| *name == field) {
+				input.fields.entry(field).or_insert(value);
+			}
+		}
 	}
 
 	input.excluded = excluded(command, &input, context.index);

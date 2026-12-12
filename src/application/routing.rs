@@ -1,6 +1,9 @@
 //! CLI aliases and namespaces projected from the shared action catalog.
 
-use super::{CliPrepare, CliRegistration, PreparedCli, conflicts};
+use super::{
+	CliPrepare, CliRegistration, PreparedCli, conflicts,
+	root_options::{JSON_ID, RootOptions},
+};
 use crate::{
 	RegistrationError,
 	cli::{CliError, Parsed},
@@ -15,7 +18,6 @@ use std::{
 
 pub(super) struct CliRoute {
 	command: Command,
-	original: String,
 	prepare: Arc<CliPrepare>,
 }
 
@@ -59,7 +61,6 @@ impl CliRoutes {
 				route,
 				CliRoute {
 					command,
-					original,
 					prepare: cli.prepare.clone(),
 				},
 			));
@@ -91,11 +92,12 @@ impl CliRoutes {
 		program: &str,
 		version: &str,
 		arguments: impl IntoIterator<Item = impl Into<OsString>>,
+		roots: &RootOptions,
 		renderer: DiagnosticRenderer,
 	) -> Result<Parsed<PreparedCli>, CliError> {
 		let arguments: Vec<OsString> = arguments.into_iter().map(Into::into).collect();
-		let command = self.command(program, version);
-		let matches = match command.try_get_matches_from(arguments.clone()) {
+		let command = roots.command(self.command(program, version));
+		let matches = match command.try_get_matches_from(arguments) {
 			Ok(matches) => matches,
 			Err(error)
 				if matches!(
@@ -108,7 +110,7 @@ impl CliRoutes {
 			Err(error) => return Err(CliError(error.to_string())),
 		};
 
-		let json = matches.get_flag("trine:json");
+		let json = matches.get_flag(JSON_ID);
 		let mut path = Vec::new();
 		let mut cursor = &matches;
 		while let Some((name, matches)) = cursor.subcommand() {
@@ -121,27 +123,34 @@ impl CliRoutes {
 			.get(&path)
 			.ok_or_else(|| CliError("choose an action".into()))?;
 
-		let arguments = crate::cli::output_mode::without_json(arguments);
-		let normalized = [OsString::from(program), OsString::from(&route.original)]
-			.into_iter()
-			.chain(arguments.into_iter().skip(path.len() + 1))
-			.collect();
-
-		(route.prepare)(normalized).map(|parsed| match parsed {
-			Parsed::Input(mut prepared) => {
-				prepared.renderer = renderer;
-				prepared.json = json;
-				Parsed::Input(prepared)
+		let defaults = roots.read(&matches)?;
+		for field in defaults.keys() {
+			let accepts = route.command.get_arguments().any(|argument| {
+				argument
+					.get::<crate::cli::completion::Field>()
+					.is_some_and(|binding| binding.name == *field)
+			});
+			if !accepts {
+				return Err(CliError(format!(
+					"--{} is unavailable for {}",
+					roots.long_name(field),
+					path.join(" ")
+				)));
 			}
-			Parsed::Display(text) => Parsed::Display(text),
-		})
+		}
+
+		let name = path.last().expect("registered route has a name");
+		let mut prepared = (route.prepare)(name, cursor, defaults)?;
+		prepared.renderer = renderer;
+		prepared.json = json;
+		Ok(Parsed::Input(prepared))
 	}
 
 	pub(super) fn command(&self, program: &str, version: &str) -> Command {
 		let command = self.command_tree(program, &[]).version(version.to_owned());
 
 		command.arg(
-			Arg::new("trine:json")
+			Arg::new(JSON_ID)
 				.long("json")
 				.global(true)
 				.action(ArgAction::SetTrue)

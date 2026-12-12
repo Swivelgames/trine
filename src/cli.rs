@@ -15,15 +15,15 @@ pub mod output_mode;
 mod parser;
 mod schema;
 
-use std::{ffi::OsString, fmt, num::NonZeroUsize};
+use std::{collections::BTreeMap, ffi::OsString, fmt, num::NonZeroUsize, sync::Arc};
 
-use clap::Command;
+use clap::{ArgMatches, Command};
 use serde::de::DeserializeOwned;
 
 use crate::{Action, Cancellation, InvocationContext, RegistrationError, action::validate_name};
 use bindings::{validate_aliases, validate_bindings, validate_positionals};
 use command::{alias_command, build_command};
-use parser::parse;
+use parser::{decode, parse};
 use schema::Shape;
 
 pub use bindings::{Alias, Bindings};
@@ -53,6 +53,9 @@ pub enum Parsed<Input> {
 	Display(String),
 }
 
+type MatchInput<Input> = dyn Fn(&str, &ArgMatches, BTreeMap<String, crate::NativePath>) -> Result<Input, CliError>
+	+ Send
+	+ Sync;
 type Normalizer<Input> = dyn Fn(Vec<OsString>) -> Result<Parsed<Input>, CliError> + Send + Sync;
 
 /// One typed action and its aliases. Register this assembled CLI in `Registry`
@@ -60,6 +63,7 @@ type Normalizer<Input> = dyn Fn(Vec<OsString>) -> Result<Parsed<Input>, CliError
 pub struct Cli<Input, Output, Error, Event> {
 	pub(crate) action: Action<Input, Output, Error, Event>,
 	normalize: Box<Normalizer<Input>>,
+	matches: Option<Arc<MatchInput<Input>>>,
 	pub(crate) commands: Vec<Command>,
 }
 
@@ -126,15 +130,31 @@ impl<Input, Output, Error, Event> Cli<Input, Output, Error, Event> {
 		}
 
 		let commands = command.get_subcommands().cloned().collect();
-		let normalize =
-			move |arguments| match parse(&command, &bindings, &fields, &aliases, arguments)? {
-				Parsed::Display(text) => Ok(Parsed::Display(text)),
-				Parsed::Input(fields) => assemble(fields).map(Parsed::Input),
-			};
+		let matches: Arc<MatchInput<Input>> = Arc::new(move |name, matched, defaults| {
+			let mut input = decode(name, matched, &bindings, &fields, &aliases)?;
+			for (field, path) in defaults {
+				if fields.get(&field) != Some(&schema::Scalar::NativePath) {
+					return Err(CliError(format!(
+						"{name} does not accept a root option for {field:?}"
+					)));
+				}
+				input.paths.entry(field).or_insert(path);
+			}
+			assemble(input)
+		});
+		let decode = matches.clone();
+		let normalize = move |arguments| match parse(&command, arguments)? {
+			Parsed::Display(text) => Ok(Parsed::Display(text)),
+			Parsed::Input(matched) => {
+				let (name, leaf) = matched.subcommand().expect("Clap requires a subcommand");
+				decode(name, leaf, BTreeMap::new()).map(Parsed::Input)
+			}
+		};
 
 		Ok(Self {
 			action,
 			normalize: Box::new(normalize),
+			matches: Some(matches),
 			commands,
 		})
 	}
@@ -149,6 +169,7 @@ impl<Input, Output, Error, Event> Cli<Input, Output, Error, Event> {
 		Self {
 			action,
 			normalize: Box::new(normalize),
+			matches: None,
 			commands: Vec::new(),
 		}
 	}
@@ -160,6 +181,18 @@ impl<Input, Output, Error, Event> Cli<Input, Output, Error, Event> {
 		arguments: impl IntoIterator<Item = impl Into<OsString>>,
 	) -> Result<Parsed<Input>, CliError> {
 		(self.normalize)(arguments.into_iter().map(Into::into).collect())
+	}
+
+	pub(crate) fn parse_matches(
+		&self,
+		name: &str,
+		matches: &ArgMatches,
+		defaults: BTreeMap<String, crate::NativePath>,
+	) -> Result<Input, CliError> {
+		(self
+			.matches
+			.as_ref()
+			.expect("catalog CLI uses binding-derived input"))(name, matches, defaults)
 	}
 
 	/// Run one action and its progress consumer together. Accepted events drain

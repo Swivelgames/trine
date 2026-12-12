@@ -117,6 +117,7 @@ fn field_argument(binding: &Binding, scalar: Scalar, bindings: &Bindings, schema
 		})
 	});
 	argument = argument.add(super::completion::Field {
+		root: false,
 		name: binding.field.clone(),
 		group,
 		repeated: scalar.repeated(),
