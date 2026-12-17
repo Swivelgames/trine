@@ -1,35 +1,33 @@
 //! Default serialization of typed results and optional progress.
 
-use super::{Payload, StructuredContext};
-use crate::{
-	error::{Failure, FailureKind},
-	view::View,
-};
-use serde::Serialize;
+use super::{Payload, PayloadMapper, StructuredContext};
+use crate::{error::Failure, view::View};
 use serde_json::Value;
-use std::{marker::PhantomData, sync::Arc};
+use std::sync::Arc;
 
 pub(super) type Mapper<P> = dyn Fn(P) -> Result<Value, Failure> + Send + Sync;
 
 pub(super) struct SerdeView<O, E, P> {
 	context: StructuredContext,
 	mapper: Option<Arc<Mapper<P>>>,
-	marker: PhantomData<fn() -> (O, E)>,
+	payload: Arc<PayloadMapper<O, E>>,
 }
 
 impl<O, E, P> SerdeView<O, E, P> {
-	pub(super) fn new(context: StructuredContext, mapper: Option<Arc<Mapper<P>>>) -> Self {
+	pub(super) fn new(
+		context: StructuredContext,
+		payload: Arc<PayloadMapper<O, E>>,
+		mapper: Option<Arc<Mapper<P>>>,
+	) -> Self {
 		Self {
 			context,
 			mapper,
-			marker: PhantomData,
+			payload,
 		}
 	}
 }
 
-impl<O: Serialize + Sync, E: Serialize + Sync, P: Send + 'static> View<O, E, P>
-	for SerdeView<O, E, P>
-{
+impl<O: Sync, E: Sync, P: Send + 'static> View<O, E, P> for SerdeView<O, E, P> {
 	type Completion = ();
 	type Error = Failure;
 
@@ -41,15 +39,10 @@ impl<O: Serialize + Sync, E: Serialize + Sync, P: Send + 'static> View<O, E, P>
 	}
 
 	async fn finish(&mut self, outcome: &Result<O, E>) -> Result<(), Failure> {
+		let value = (self.payload)(outcome)?;
 		let payload = match outcome {
-			Ok(value) => Payload::Success(
-				serde_json::to_value(value)
-					.map_err(|e| Failure::new(FailureKind::EncodingFailed, e))?,
-			),
-			Err(error) => Payload::DomainFailure(
-				serde_json::to_value(error)
-					.map_err(|e| Failure::new(FailureKind::EncodingFailed, e))?,
-			),
+			Ok(_) => Payload::Success(value),
+			Err(_) => Payload::DomainFailure(value),
 		};
 
 		self.context.terminal(payload).await

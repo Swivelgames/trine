@@ -34,6 +34,15 @@ After initializing the MCP connection, send the equivalent tool call.
 
 If callers need to branch on the reason, give the action a serializable error type with a stable code. The default structured bindings preserve its fields. The human view can still choose its own wording. In CLI JSON, consult `error` for framework failures even if `result` is present. For example, an exit policy can panic after the view captures the domain result.
 
+Use `Entry::map_payload` when the public payload needs a different shape
+from the action's Rust result. Register the mapper once on the entry, in any
+order relative to the interface bindings. CLI JSON and the standard RPC and
+MCP Serde bindings share it. The mapper receives a borrowed `Result` and
+returns only the payload. Trine uses the original outcome for response
+classification and invokes the CLI's configured exit policy. Human CLI views
+and custom structured bindings receive and present the original result.
+
+
 ## Fail the write after the action succeeds
 
 Run this Python 3 snippet from the Trine checkout. It gives the process a pipe whose reader has already closed. Passing a valid name lets the handler finish successfully before `GreetingView::finish` attempts its first write.

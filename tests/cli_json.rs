@@ -496,3 +496,83 @@ fn human_heading_and_view_opening_precede_action_and_leave_json_clean() {
 		assert!(json.stderr.text().is_empty());
 	}
 }
+
+#[test]
+fn entry_mapper_projects_success_and_failure_across_standard_interfaces() {
+	use trine::structured::{Payload, StructuredBinding};
+
+	let mut app = Application::new("demo", "1").unwrap();
+	for name in ["default", "mapped"] {
+		let action = Action::new(
+			name,
+			"Return the selected path",
+			|input: Input, _: InvocationContext<()>| async move {
+				if input.checkout {
+					Err(input)
+				} else {
+					Ok(input)
+				}
+			},
+		)
+		.unwrap();
+
+		let entry = Entry::new(action)
+			.cli(
+				input_binding(),
+				|_| Ok(Human),
+				|result| {
+					if result.is_err() { 7 } else { 0 }
+				},
+			)
+			.rpc(StructuredBinding::serde())
+			.mcp(StructuredBinding::serde_progress(
+				std::num::NonZeroUsize::MIN,
+			));
+
+		// The mapper applies even when configured after the interfaces.
+		let entry = if name == "mapped" {
+			entry.map_payload(|result| {
+				let (Ok(input) | Err(input)) = result;
+				Ok(json!({"selection": input.path}))
+			})
+		} else {
+			entry
+		};
+		app.register(entry).unwrap();
+
+		for checkout in [false, true] {
+			let input = json!({"path": "api", "checkout": checkout});
+			let expected = if name == "mapped" {
+				json!({"selection": "api"})
+			} else {
+				input.clone()
+			};
+
+			let mut args = vec!["demo", "--json", name, "api"];
+			if checkout {
+				args.push("--checkout");
+			}
+			let cli = run(&app, args);
+			let exit = if checkout { 7 } else { 0 };
+			assert_eq!(cli.exit_code, exit);
+			assert_eq!(
+				cli.stdout.json(),
+				json!({"exit_code": exit, "result": expected, "error": null})
+			);
+
+			let expected = if checkout {
+				Payload::DomainFailure(expected)
+			} else {
+				Payload::Success(expected)
+			};
+			let rpc = app
+				.invoke_rpc(&[name], input.clone(), false, Cancellation::new())
+				.unwrap();
+			let mcp = app
+				.invoke_mcp(&[name], input, true, Cancellation::new())
+				.unwrap();
+			assert_eq!(rpc.transcript.terminal.as_ref(), Some(&expected));
+			assert_eq!(mcp.transcript.terminal.as_ref(), Some(&expected));
+		}
+	}
+}

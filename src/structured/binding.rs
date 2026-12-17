@@ -1,6 +1,9 @@
 //! Typed structured view factories and observation configuration.
 
-use super::{StructuredContext, serde_view::SerdeView};
+use super::{
+	PayloadMapper, StructuredContext, serde_payload,
+	serde_view::{Mapper, SerdeView},
+};
 use crate::{
 	error::{Failure, FailureKind},
 	view::{ErasedView, View},
@@ -9,8 +12,9 @@ use serde::Serialize;
 use serde_json::Value;
 use std::{num::NonZeroUsize, sync::Arc};
 
-type Factory<O, E, P> =
-	dyn Fn(StructuredContext) -> Result<ErasedView<O, E, P>, Failure> + Send + Sync;
+type Factory<O, E, P> = dyn Fn(StructuredContext, Option<Arc<PayloadMapper<O, E>>>) -> Result<ErasedView<O, E, P>, Failure>
+	+ Send
+	+ Sync;
 
 /// A typed factory plus explicit observation configuration.
 pub struct StructuredBinding<O, E, P> {
@@ -66,7 +70,7 @@ impl<O: Sync + 'static, E: Sync + 'static, P: Send + 'static> StructuredBinding<
 		F: Fn(StructuredContext) -> Result<V, Failure> + Send + Sync + 'static,
 	{
 		Self {
-			factory: Arc::new(move |context| factory(context).map(ErasedView::new)),
+			factory: Arc::new(move |context, _| factory(context).map(ErasedView::new)),
 			capacity: None,
 		}
 	}
@@ -83,7 +87,7 @@ impl<O: Serialize + Sync + 'static, E: Serialize + Sync + 'static, P: Send + 'st
 {
 	/// Serialize domain successes and errors as terminal payloads. Progress is disabled.
 	pub fn serde() -> Self {
-		Self::custom(|context| Ok(SerdeView::<O, E, P>::new(context, None)))
+		Self::standard(None, None)
 	}
 
 	/// Serialize terminal results and map observed events to JSON with a bounded progress buffer.
@@ -91,9 +95,22 @@ impl<O: Serialize + Sync + 'static, E: Serialize + Sync + 'static, P: Send + 'st
 		mapper: impl Fn(P) -> Result<Value, Failure> + Send + Sync + 'static,
 		capacity: NonZeroUsize,
 	) -> Self {
-		let mapper = Arc::new(mapper);
-		Self::custom(move |context| Ok(SerdeView::<O, E, P>::new(context, Some(mapper.clone()))))
-			.observe(capacity)
+		Self::standard(Some(Arc::new(mapper)), Some(capacity))
+	}
+
+	fn standard(progress: Option<Arc<Mapper<P>>>, capacity: Option<NonZeroUsize>) -> Self {
+		let default: Arc<PayloadMapper<O, E>> = Arc::new(serde_payload);
+		Self {
+			factory: Arc::new(move |context, payload| {
+				let payload = payload.unwrap_or_else(|| default.clone());
+				Ok(ErasedView::new(SerdeView::new(
+					context,
+					payload,
+					progress.clone(),
+				)))
+			}),
+			capacity,
+		}
 	}
 }
 

@@ -5,12 +5,12 @@ mod structured;
 
 pub use cli::CliBinding;
 
-use super::{CliBuild, CliViewContext, StructuredPrepare, ToolDescription};
+use super::{CliViewContext, StructuredPrepare, ToolDescription};
 use crate::{
 	Action, RegistrationError,
 	cli::{CliError, InputFields},
 	error::Failure,
-	structured::StructuredBinding,
+	structured::{PayloadMapper, StructuredBinding},
 	view::View,
 };
 use cli::build_cli_registration;
@@ -18,13 +18,22 @@ use serde::de::DeserializeOwned;
 use std::sync::Arc;
 use structured::structured_prepare;
 
+type CliBuild<O, E> = dyn FnOnce(
+	&str,
+	&str,
+	Option<Arc<PayloadMapper<O, E>>>,
+) -> Result<super::CliRegistration, RegistrationError>;
+
+type StructuredBuild<O, E> = dyn FnOnce(Option<Arc<PayloadMapper<O, E>>>) -> Arc<StructuredPrepare>;
+
 /// Interface methods check their own bounds before the completed entry is erased.
 pub struct Entry<I, O, E, P> {
 	pub(super) action: Action<I, O, E, P>,
 	pub(super) namespace: Vec<String>,
-	pub(super) cli: Option<Box<CliBuild>>,
-	pub(super) rpc: Option<Arc<StructuredPrepare>>,
-	pub(super) mcp: Option<Arc<StructuredPrepare>>,
+	pub(super) cli: Option<Box<CliBuild<O, E>>>,
+	pub(super) rpc: Option<Box<StructuredBuild<O, E>>>,
+	pub(super) mcp: Option<Box<StructuredBuild<O, E>>>,
+	pub(super) payload_mapper: Option<Arc<PayloadMapper<O, E>>>,
 	pub(super) tool_description: Option<ToolDescription>,
 	pub(super) mcp_observation: bool,
 	pub(super) duplicate: bool,
@@ -39,10 +48,26 @@ impl<I, O, E, P> Entry<I, O, E, P> {
 			cli: None,
 			rpc: None,
 			mcp: None,
+			payload_mapper: None,
 			tool_description: None,
 			mcp_observation: false,
 			duplicate: false,
 		}
+	}
+
+	/// Map the action's result to a payload for CLI JSON and standard RPC and MCP bindings.
+	///
+	/// The mapper receives the typed outcome, including domain failures. Trine
+	/// uses the original outcome to classify success or failure and determine exit
+	/// behavior. Human CLI views and custom structured views receive the original
+	/// result and own their presentation. Without a mapper, standard bindings
+	/// serialize the returned value directly.
+	pub fn map_payload(
+		mut self,
+		mapper: impl Fn(&Result<O, E>) -> Result<serde_json::Value, Failure> + Send + Sync + 'static,
+	) -> Self {
+		self.payload_mapper = Some(Arc::new(mapper));
+		self
 	}
 
 	/// Allow this read-only tool to use the MCP host's reserved observation capacity.
@@ -118,8 +143,8 @@ impl<I: Send + 'static, O: Send + Sync + 'static, E: Send + Sync + 'static, P: S
 	{
 		self.duplicate |= self.cli.is_some();
 		let action = self.action.clone();
-		let projection = super::json::JsonProjection::new(exit);
-		self.cli = Some(Box::new(move |program, version| {
+		self.cli = Some(Box::new(move |program, version, mapper| {
+			let projection = super::json::JsonProjection::new(exit, mapper);
 			build_cli_registration(
 				program, version, action, binding, assemble, factory, projection,
 			)
@@ -133,11 +158,10 @@ impl<I: Send + 'static, O: Send + Sync + 'static, E: Send + Sync + 'static, P: S
 		I: DeserializeOwned,
 	{
 		self.duplicate |= self.rpc.is_some();
-		self.rpc = Some(structured_prepare(
-			self.action.clone(),
-			binding,
-			std::convert::identity,
-		));
+		let action = self.action.clone();
+		self.rpc = Some(Box::new(move |mapper| {
+			structured_prepare(action, binding, std::convert::identity, mapper)
+		}));
 		self
 	}
 
@@ -147,11 +171,10 @@ impl<I: Send + 'static, O: Send + Sync + 'static, E: Send + Sync + 'static, P: S
 		I: DeserializeOwned,
 	{
 		self.duplicate |= self.mcp.is_some();
-		self.mcp = Some(structured_prepare(
-			self.action.clone(),
-			binding,
-			std::convert::identity,
-		));
+		let action = self.action.clone();
+		self.mcp = Some(Box::new(move |mapper| {
+			structured_prepare(action, binding, std::convert::identity, mapper)
+		}));
 		self
 	}
 
@@ -173,7 +196,10 @@ impl<I: Send + 'static, O: Send + Sync + 'static, E: Send + Sync + 'static, P: S
 			description: description.to_owned(),
 			input_schema: schemars::schema_for!(T).to_value(),
 		});
-		self.mcp = Some(structured_prepare(self.action.clone(), binding, assemble));
+		let action = self.action.clone();
+		self.mcp = Some(Box::new(move |mapper| {
+			structured_prepare(action, binding, assemble, mapper)
+		}));
 		Ok(self)
 	}
 }

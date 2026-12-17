@@ -9,7 +9,7 @@ use crate::{
 	error::{Failure, FailureKind},
 	execution::{PreparedInvocation, PresentationFailure, PresentationState},
 	registry::DispatchReport,
-	structured::{Destination, GuardedView, StructuredBinding, StructuredContext},
+	structured::{Destination, GuardedView, PayloadMapper, StructuredBinding, StructuredContext},
 };
 use serde::de::DeserializeOwned;
 use std::sync::Arc;
@@ -18,6 +18,7 @@ pub(super) fn structured_prepare<T, I, O, E, P>(
 	action: Action<I, O, E, P>,
 	binding: StructuredBinding<O, E, P>,
 	assemble: impl Fn(T) -> I + Send + Sync + 'static,
+	mapper: Option<Arc<PayloadMapper<O, E>>>,
 ) -> Arc<StructuredPrepare>
 where
 	T: DeserializeOwned,
@@ -43,7 +44,7 @@ where
 			let context = StructuredContext::new(capacity.is_some(), destination);
 
 			let close = context.close_on_drop();
-			let view = factory(context.clone()).map_err(InvocationError::Setup)?;
+			let view = factory(context.clone(), mapper.clone()).map_err(InvocationError::Setup)?;
 			let view = GuardedView {
 				view,
 				context: context.clone(),

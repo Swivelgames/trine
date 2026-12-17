@@ -102,7 +102,11 @@ fn shared_handler_selects_fresh_views_and_preserves_alias_and_native_input() {
 			.rpc(StructuredBinding::serde())
 			.mcp(StructuredBinding::custom(|context| {
 				Ok(CustomView { context })
-			})),
+			}))
+			.map_payload(|result| match result {
+				Ok(input) => Ok(json!({"mapped_path": input.path})),
+				Err(error) => Ok(json!({"message": error})),
+			}),
 	)
 	.unwrap();
 	for _ in 0..2 {
@@ -128,7 +132,7 @@ fn shared_handler_selects_fresh_views_and_preserves_alias_and_native_input() {
 		.unwrap();
 	assert_eq!(
 		rpc.transcript.terminal,
-		Some(Payload::Success(json!({"path":"api","checkout":true})))
+		Some(Payload::Success(json!({"mapped_path":"api"})))
 	);
 	assert!(rpc.transcript.progress.is_empty());
 	let mcp = app

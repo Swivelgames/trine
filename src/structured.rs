@@ -19,3 +19,16 @@ pub use payload::{Payload, Transcript};
 
 pub(crate) use context::{Destination, LiveSink, ProgressSink, SendFuture};
 pub(crate) use guarded_view::GuardedView;
+
+pub(crate) type PayloadMapper<O, E> =
+	dyn Fn(&Result<O, E>) -> Result<serde_json::Value, crate::error::Failure> + Send + Sync;
+
+pub(crate) fn serde_payload<O: serde::Serialize, E: serde::Serialize>(
+	outcome: &Result<O, E>,
+) -> Result<serde_json::Value, crate::error::Failure> {
+	match outcome {
+		Ok(value) => serde_json::to_value(value),
+		Err(error) => serde_json::to_value(error),
+	}
+	.map_err(|error| crate::error::Failure::new(crate::error::FailureKind::EncodingFailed, error))
+}

@@ -46,7 +46,6 @@ struct CliRegistration {
 	prepare: Arc<CliPrepare>,
 }
 
-type CliBuild = dyn FnOnce(&str, &str) -> Result<CliRegistration, RegistrationError>;
 type StructuredFactory = dyn Fn(
 		Destination,
 		Value,
@@ -218,7 +217,7 @@ impl Application {
 
 		let cli = entry
 			.cli
-			.map(|build| build(&self.program, &self.version))
+			.map(|build| build(&self.program, &self.version, entry.payload_mapper.clone()))
 			.transpose()?;
 		let routes = self.cli_routes.prepare(&path, cli)?;
 
@@ -239,8 +238,8 @@ impl Application {
 				info,
 				tool_info,
 				cli: !routes.is_empty(),
-				rpc: entry.rpc,
-				mcp: entry.mcp,
+				rpc: entry.rpc.map(|build| build(entry.payload_mapper.clone())),
+				mcp: entry.mcp.map(|build| build(entry.payload_mapper)),
 				mcp_observation: entry.mcp_observation,
 			},
 		);
